@@ -52,14 +52,29 @@ public final class CompanionConversation {
     }
 
     public void ask(Player player, String text) {
+        if (!CompanionPermissions.canUse(player)) {
+            player.sendMessage(Component.text("You don't have permission to talk to a llama companion.",
+                    NamedTextColor.RED));
+            return;
+        }
+        int maxPrompt = plugin.getConfig().getInt("limits.max_prompt_chars", 1000);
+        if (text.length() > maxPrompt) {
+            player.sendMessage(Component.text("That's too long for a llama (max " + maxPrompt
+                    + " characters).", NamedTextColor.YELLOW));
+            return;
+        }
         if (!canConverse()) {
             player.sendMessage(Component.text(degradedMessage(), NamedTextColor.GRAY));
             return;
         }
         InventorySnapshot snapshot = InventorySnapshots.of(player); // main thread
         List<ChatMessage> hist = history.computeIfAbsent(player.getUniqueId(), k -> new ArrayList<>());
+        List<ChatMessage> copy;
+        synchronized (hist) {
+            copy = new ArrayList<>(hist);
+        }
         ChatRequest request = buildRequest(plugin.getOllamaAPI().getDefaultModel(),
-                hist, text, snapshot, personality);
+                copy, text, snapshot, personality);
 
         plugin.getOllamaAPI().chatWithRequest(request, player, response -> deliver(player, text, response));
     }
@@ -69,13 +84,19 @@ public final class CompanionConversation {
             player.sendMessage(Component.text(degradedMessage(), NamedTextColor.GRAY));
             return;
         }
-        String reply = response.getMessage().getContent();
+        if (!player.isOnline()) {
+            return; // left while the model was thinking; do not resurrect their history
+        }
+        String reply = truncate(response.getMessage().getContent(),
+                plugin.getConfig().getInt("limits.max_response_chars", 4000));
         // Persist the turn (bounded).
         List<ChatMessage> hist = history.computeIfAbsent(player.getUniqueId(), k -> new ArrayList<>());
-        hist.add(ChatMessage.user(userText));
-        hist.add(ChatMessage.assistant(reply));
-        while (hist.size() > MAX_HISTORY) {
-            hist.remove(0);
+        synchronized (hist) {
+            hist.add(ChatMessage.user(userText));
+            hist.add(ChatMessage.assistant(reply));
+            while (hist.size() > MAX_HISTORY) {
+                hist.remove(0);
+            }
         }
 
         CommandSuggester.Suggestion s = CommandSuggester.parse(reply);
@@ -88,6 +109,17 @@ public final class CompanionConversation {
     }
 
     public void forget(Player player) {
-        history.remove(player.getUniqueId());
+        forget(player.getUniqueId());
+    }
+
+    public void forget(UUID player) {
+        history.remove(player);
+    }
+
+    static String truncate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return max > 0 && text.length() > max ? text.substring(0, max) + "…" : text;
     }
 }

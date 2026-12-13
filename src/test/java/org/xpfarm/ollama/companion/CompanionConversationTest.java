@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
+import org.xpfarm.ollama.OllamaPlugin;
 import org.xpfarm.ollama.api.models.ChatMessage;
 import org.xpfarm.ollama.api.models.ChatRequest;
 
@@ -37,5 +39,20 @@ final class CompanionConversationTest {
     @Test
     void degradedMessageIsInCharacter() {
         assertFalse(CompanionConversation.degradedMessage().isBlank());
+    }
+
+    @Test
+    void askWithoutThePermissionNeverReachesOllama() {
+        OllamaPlugin plugin = org.mockito.Mockito.mock(OllamaPlugin.class);
+        Player player = org.mockito.Mockito.mock(Player.class);
+        new CompanionConversation(plugin, "llama").ask(player, "hello");
+        org.mockito.Mockito.verify(plugin, org.mockito.Mockito.never()).getOllamaAPI();
+    }
+
+    @Test
+    void repliesAreTruncatedToTheLimit() {
+        assertEquals("abc…", CompanionConversation.truncate("abcdef", 3));
+        assertEquals("abc", CompanionConversation.truncate("abc", 3));
+        assertEquals("", CompanionConversation.truncate(null, 3));
     }
 }

@@ -63,6 +63,7 @@ public final class CompanionManager {
         pm.registerEvents(new CompanionInteractionListener(plugin, registry, dialog), plugin);
         pm.registerEvents(new CompanionPortalListener(plugin, registry), plugin);
         pm.registerEvents(new DownedStateListener(plugin, registry, entity, item, invulnerable), plugin);
+        pm.registerEvents(new CompanionCraftListener(item), plugin);
 
         LlamaCommand command = new LlamaCommand(plugin, conversation, registry, item);
         plugin.getCommand("llama").setExecutor(command);
@@ -76,6 +77,7 @@ public final class CompanionManager {
             // Check roughly every 5 seconds; the per-player cooldown does the real gating.
             this.nudgeTask.start(100);
         }
+        pm.registerEvents(new CompanionLifecycleListener(plugin, registry, conversation, nudgeTask), plugin);
 
         plugin.getLogger().info("Llama companion enabled"
                 + (plugin.getOllamaAPI() == null ? " (conversation dormant — Ollama disabled)" : ""));

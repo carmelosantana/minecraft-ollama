@@ -22,4 +22,13 @@ final class NudgeTaskTest {
         assertFalse(task.offCooldown(id, 1_000_000L + 299_000L)); // 299s later, still cooling
         assertTrue(task.offCooldown(id, 1_000_000L + 300_000L));  // 300s later, ready
     }
+
+    @Test
+    void forgetDropsTheCooldownEntry() {
+        NudgeTask task = new NudgeTask(null, null, null, 300);
+        UUID id = UUID.randomUUID();
+        task.markSpoken(id, 1_000_000L);
+        task.forget(id);
+        assertTrue(task.offCooldown(id, 1_000_001L));
+    }
 }

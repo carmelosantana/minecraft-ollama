@@ -43,7 +43,11 @@ public final class FollowTask {
     }
 
     private void tick() {
-        for (Player owner : Bukkit.getOnlinePlayers()) {
+        var online = Bukkit.getOnlinePlayers();
+        if (online.isEmpty()) {
+            return; // idle server: no work
+        }
+        for (Player owner : online) {
             UUID id = registry.companionOf(owner);
             if (id == null) {
                 continue;

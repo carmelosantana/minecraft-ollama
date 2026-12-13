@@ -36,7 +36,8 @@ public final class CompanionDialog {
                         ActionButton.builder(Component.text("Ask"))
                                 .action(DialogAction.customClick((response, audience) -> {
                                     String text = response.getText("prompt");
-                                    if (audience instanceof Player p && text != null && !text.isBlank()) {
+                                    if (audience instanceof Player p && CompanionPermissions.canUse(p)
+                                            && text != null && !text.isBlank()) {
                                         conversation.ask(p, text.strip());
                                     }
                                 }, null))

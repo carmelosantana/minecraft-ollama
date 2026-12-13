@@ -40,6 +40,9 @@ public final class CompanionInteractionListener implements Listener {
             return; // only the owner talks to it; also lets non-companion llamas behave normally
         }
         event.setCancelled(true); // stop the vanilla mount
+        if (!CompanionPermissions.canUse(player)) {
+            return;
+        }
         Bukkit.getScheduler().runTask(plugin, () -> dialog.open(player));
     }
 }

@@ -49,9 +49,17 @@ public final class NudgeTask {
         this.task.runTaskTimer(plugin, intervalTicks, Math.max(1, intervalTicks));
     }
 
+    public void forget(UUID player) {
+        lastSpoken.remove(player);
+    }
+
     private void tick() {
+        var online = Bukkit.getOnlinePlayers();
+        if (online.isEmpty()) {
+            return; // idle server: no work, no allocation
+        }
         long now = System.currentTimeMillis();
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        for (Player player : online) {
             if (registry.companionOf(player) == null || !offCooldown(player.getUniqueId(), now)) {
                 continue;
             }

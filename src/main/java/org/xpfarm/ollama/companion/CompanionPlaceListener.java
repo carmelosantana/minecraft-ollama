@@ -1,12 +1,8 @@
 package org.xpfarm.ollama.companion;
 
-import java.util.UUID;
-import java.util.function.Function;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -31,10 +27,13 @@ public final class CompanionPlaceListener implements Listener {
         this.registry = registry;
     }
 
-    /** Pure decision: does the player have a companion UUID that still resolves to an entity? */
-    public boolean hasLiveCompanion(Player player, Function<UUID, Entity> resolver) {
-        UUID id = registry.companionOf(player);
-        return id != null && resolver.apply(id) != null;
+    /**
+     * Pure decision: is the player bound to a companion? The binding is authoritative whether or not
+     * the companion's chunk is loaded — an unresolvable UUID usually means "far away", and summoning
+     * over it would leave the old persistent llama behind as a duplicate.
+     */
+    public boolean hasBoundCompanion(Player player) {
+        return registry.companionOf(player) != null;
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -52,8 +51,15 @@ public final class CompanionPlaceListener implements Listener {
         event.setCancelled(true);
 
         Player player = event.getPlayer();
-        if (hasLiveCompanion(player, Bukkit::getEntity)) {
-            player.sendMessage(Component.text("You already have a companion nearby.", NamedTextColor.YELLOW));
+        if (!CompanionPermissions.canUse(player)) {
+            player.sendMessage(Component.text("You don't have permission to summon a llama companion.",
+                    NamedTextColor.RED));
+            return;
+        }
+        if (hasBoundCompanion(player)) {
+            player.sendMessage(Component.text(
+                    "You already have a companion. Use /llama dismiss to call it back first.",
+                    NamedTextColor.YELLOW));
             return;
         }
 

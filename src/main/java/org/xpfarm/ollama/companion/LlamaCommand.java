@@ -71,7 +71,7 @@ public final class LlamaCommand implements CommandExecutor, TabCompleter {
                 if (!(sender instanceof Player player)) {
                     return true;
                 }
-                dismiss(player);
+                dismiss(player, args.length >= 2 && args[1].equalsIgnoreCase("abandon"));
             }
             case GIVE -> {
                 if (!sender.hasPermission("ollama.llama.give")) {
@@ -92,29 +92,43 @@ public final class LlamaCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Gave a companion charm to " + target.getName(), NamedTextColor.GREEN));
             }
             case HELP -> sender.sendMessage(Component.text(
-                    "/llama ask <message> | /llama recipe | /llama dismiss | /llama give [player]",
+                    "/llama ask <message> | /llama recipe | /llama dismiss [abandon] | /llama give [player]",
                     NamedTextColor.GOLD));
             case UNKNOWN -> sender.sendMessage(Component.text("Unknown subcommand. Try /llama help", NamedTextColor.RED));
         }
         return true;
     }
 
-    private void dismiss(Player player) {
+    private void dismiss(Player player, boolean abandon) {
         UUID id = registry.companionOf(player);
-        if (id != null) {
-            Entity e = Bukkit.getEntity(id);
-            if (e instanceof Llama llama) {
-                llama.remove();
+        Entity e = id == null ? null : Bukkit.getEntity(id);
+        Llama llama = e instanceof Llama l && l.isValid() && registry.isOwner(player, l) ? l : null;
+        switch (CompanionReconciler.dismiss(id, llama != null, abandon)) {
+            case NO_COMPANION -> player.sendMessage(Component.text(
+                    "You don't have a companion to dismiss.", NamedTextColor.YELLOW));
+            case OUT_OF_REACH -> player.sendMessage(Component.text(
+                    "Your llama is somewhere out of reach. Go back to it and dismiss it there, or use "
+                            + "/llama dismiss abandon to release it without its charm.",
+                    NamedTextColor.YELLOW));
+            case ABANDON -> {
+                // The old llama is removed by CompanionLifecycleListener when its chunk next loads.
+                registry.unbind(player);
+                conversation.forget(player);
+                player.sendMessage(Component.text("You release your llama. It wanders off for good.",
+                        NamedTextColor.GRAY));
             }
-            registry.unbind(player);
+            case RETURN_CHARM -> {
+                llama.remove();
+                registry.unbind(player);
+                conversation.forget(player);
+                Map<Integer, ItemStack> leftover = player.getInventory().addItem(item.create(1));
+                if (!leftover.isEmpty()) {
+                    leftover.values().forEach(drop ->
+                            player.getWorld().dropItemNaturally(player.getLocation(), drop));
+                }
+                player.sendMessage(Component.text("Your llama returns to its charm.", NamedTextColor.AQUA));
+            }
         }
-        conversation.forget(player);
-        Map<Integer, ItemStack> leftover = player.getInventory().addItem(item.create(1));
-        if (!leftover.isEmpty()) {
-            leftover.values().forEach(drop ->
-                    player.getWorld().dropItemNaturally(player.getLocation(), drop));
-        }
-        player.sendMessage(Component.text("Your llama returns to its charm.", NamedTextColor.AQUA));
     }
 
     @Override
@@ -123,6 +137,9 @@ public final class LlamaCommand implements CommandExecutor, TabCompleter {
             return Stream.of("ask", "recipe", "dismiss", "give")
                     .filter(s -> s.startsWith(args[0].toLowerCase()))
                     .collect(Collectors.toList());
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("dismiss")) {
+            return "abandon".startsWith(args[1].toLowerCase()) ? List.of("abandon") : List.of();
         }
         return List.of();
     }
