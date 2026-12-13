@@ -2,7 +2,9 @@
 
 All notable changes to Ollama are documented here.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-13
+
+- Requires a Paper 26.3 server: built against paper-api 26.3, api-version '26.3'.
 
 ### Security
 
