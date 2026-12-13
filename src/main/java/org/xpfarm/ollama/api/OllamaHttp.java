@@ -110,7 +110,7 @@ public final class OllamaHttp {
         } catch (IllegalArgumentException e) {
             throw new OllamaHttpException(StatusPolicy.Action.MALFORMED_REQUEST,
                     StatusPolicy.playerMessage(StatusPolicy.Action.MALFORMED_REQUEST, 400),
-                    "api.endpoint is not a usable HTTP URL: '" + endpoint + "' (" + e.getMessage()
+                    "api.endpoint is not a usable HTTP URL: '" + EndpointRedactor.redact(endpoint) + "' (" + e.getMessage()
                             + ")");
         }
     }
@@ -179,11 +179,13 @@ public final class OllamaHttp {
                 // adding load to a stalled server is the one thing guaranteed not to help.
                 throw new OllamaHttpException(StatusPolicy.Action.BACKPRESSURE,
                         StatusPolicy.playerMessage(StatusPolicy.Action.BACKPRESSURE, 0),
-                        "timed out after " + timeoutSeconds + "s: " + request.uri());
+                        "timed out after " + timeoutSeconds + "s: "
+                                + EndpointRedactor.redact(request.uri().toString()));
             } catch (IOException e) {
                 throw new OllamaHttpException(StatusPolicy.Action.BACKPRESSURE,
                         StatusPolicy.playerMessage(StatusPolicy.Action.BACKPRESSURE, 0),
-                        "could not reach Ollama at " + endpoint + ": " + e.getMessage());
+                        "could not reach Ollama at " + EndpointRedactor.redact(endpoint) + ": "
+                                + e.getMessage());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new OllamaHttpException(StatusPolicy.Action.CANCELLED,
@@ -207,7 +209,8 @@ public final class OllamaHttp {
                 continue;
             }
             throw new OllamaHttpException(action, StatusPolicy.playerMessage(action, status),
-                    "HTTP " + status + " from " + request.uri() + ": " + truncate(response.body()));
+                    "HTTP " + status + " from " + EndpointRedactor.redact(request.uri().toString())
+                            + ": " + truncate(response.body()));
         }
     }
 

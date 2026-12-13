@@ -2,6 +2,51 @@
 
 All notable changes to Ollama are documented here.
 
+## [Unreleased]
+
+### Security
+
+- **`/llama dismiss` no longer creates charms.** It used to grant a new summon charm even with no
+  companion, so any player could duplicate charms without limit. It now returns a charm only after
+  removing a loaded companion you own; with no companion it does nothing.
+- **No more duplicate companions from unloaded chunks.** A companion in an unloaded chunk used to
+  count as absent, so summoning again left the old persistent llama behind. The stored binding is
+  now authoritative: you must dismiss the existing companion first. If you can't reach it,
+  `/llama dismiss abandon` releases it without a charm. Leftover owner-tagged llamas (including
+  duplicates made before this fix) are removed when their chunk loads while the owner is online, and
+  a companion killed outright (`/kill`) now releases its owner's binding.
+- **`/ollama run` never auto-executes.** Generated commands always wait for `/ollama confirm` (or the
+  clickable **[Run it]**) from the same player and expire after 60 seconds;
+  `commands.require_confirmation: false` is ignored. `commands.allowed_commands` is now enforced
+  when non-empty. Names are compared without a leading `/` or namespace (`minecraft:op` → `op`),
+  multi-line output is refused, and a built-in deny list (`op`, `deop`, `stop`, `restart`,
+  `reload`, `execute`, `sudo`, `whitelist`, permission plugins, `ollama`, `llama`, …) always
+  applies on top of `commands.blocked_commands`.
+- **Companion permission is enforced everywhere.** Crafting the charm, using it, right-clicking the
+  companion, the dialog and `/llama ask` all check `ollama.llama.use`.
+- **Secrets stay out of logs.** The startup log, `/ollama version|status` and HTTP error messages
+  show the endpoint with userinfo and query values replaced by `***`. Debug logging records only
+  model, sizes and timings, never prompt or reply text (including logged chat).
+
+### Fixed
+
+- `performance.rate_limit` is now applied: a per-player token bucket (requests per minute) checked
+  before a request is queued.
+- The request executor queue is bounded by the new `performance.max_queued_requests` (default 16);
+  when full, players get a "busy" message instead of requests piling up.
+- `chat.max_history` is now applied: `/ollama chat` history is trimmed as messages arrive, and on
+  `/ollama reload`.
+- New `limits.max_prompt_chars` (default 1000) refuses overlong prompts, and
+  `limits.max_response_chars` (default 4000) caps replies before they are shown or stored.
+- Player activity logs are now safe to write from async chat while prompts read them (previously a
+  data race on a plain list).
+- Per-player state (activity logs, pending commands, rate-limit buckets, companion conversation
+  history and nudge cooldowns) is dropped when the player quits.
+- `/ollama chat` no longer tells players to type in normal chat or type `exit` (neither worked); it
+  now points to `/ollama chat <message>`, and `/ollama chat exit` ends the session.
+- The companion follow and nudge timers and the chat-session cleanup return immediately when there
+  is nothing to do.
+
 ## 0.4.0 - 2026-07-22
 
 ### Added

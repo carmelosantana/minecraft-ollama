@@ -10,15 +10,24 @@ import java.util.List;
  * Represents a chat session with Ollama
  */
 public class ChatSession {
+
+    /** Used when no limit is given; matches the chat.max_history default. */
+    public static final int DEFAULT_MAX_HISTORY = 10;
     
     private final String sessionId;
     private final List<ChatMessage> messages;
     private final LocalDateTime createdAt;
     private LocalDateTime lastActivity;
     private boolean active;
+    private int maxHistory;
     
     public ChatSession(String sessionId) {
+        this(sessionId, DEFAULT_MAX_HISTORY);
+    }
+
+    public ChatSession(String sessionId, int maxHistory) {
         this.sessionId = sessionId;
+        this.maxHistory = Math.max(1, maxHistory);
         this.messages = new ArrayList<>();
         this.createdAt = LocalDateTime.now();
         this.lastActivity = createdAt;
@@ -30,9 +39,27 @@ public class ChatSession {
      * 
      * @param message The message to add
      */
-    public void addMessage(ChatMessage message) {
+    public synchronized void addMessage(ChatMessage message) {
         messages.add(message);
+        trim();
         lastActivity = LocalDateTime.now();
+    }
+
+    /** Applies a new history limit (chat.max_history), trimming the oldest messages if needed. */
+    public synchronized void setMaxHistory(int maxHistory) {
+        this.maxHistory = Math.max(1, maxHistory);
+        trim();
+    }
+
+    public synchronized int getMaxHistory() {
+        return maxHistory;
+    }
+
+    private void trim() {
+        int excess = messages.size() - maxHistory;
+        if (excess > 0) {
+            messages.subList(0, excess).clear();
+        }
     }
     
     /**
@@ -40,7 +67,7 @@ public class ChatSession {
      * 
      * @return List of messages
      */
-    public List<ChatMessage> getMessages() {
+    public synchronized List<ChatMessage> getMessages() {
         return new ArrayList<>(messages);
     }
     
@@ -50,7 +77,7 @@ public class ChatSession {
      * @param limit Maximum number of messages
      * @return List of recent messages
      */
-    public List<ChatMessage> getRecentMessages(int limit) {
+    public synchronized List<ChatMessage> getRecentMessages(int limit) {
         int size = messages.size();
         if (size <= limit) {
             return new ArrayList<>(messages);
@@ -61,7 +88,7 @@ public class ChatSession {
     /**
      * Clear all messages from the session
      */
-    public void clearMessages() {
+    public synchronized void clearMessages() {
         messages.clear();
         lastActivity = LocalDateTime.now();
     }
@@ -100,7 +127,7 @@ public class ChatSession {
         return active;
     }
     
-    public int getMessageCount() {
+    public synchronized int getMessageCount() {
         return messages.size();
     }
 }

@@ -1,6 +1,8 @@
 package org.xpfarm.ollama;
 
+import org.xpfarm.ollama.api.EndpointRedactor;
 import org.xpfarm.ollama.api.OllamaAPI;
+import org.xpfarm.ollama.commands.PendingCommands;
 import org.xpfarm.ollama.commands.OllamaCommand;
 import org.xpfarm.ollama.events.OllamaEventListener;
 import org.xpfarm.ollama.logging.PlayerLogManager;
@@ -31,6 +33,7 @@ public class OllamaPlugin extends JavaPlugin {
     private ChatSessionManager chatManager;
     private SystemPromptManager promptManager;
     private CompanionManager companionManager;
+    private PendingCommands pendingCommands;
 
     @Override
     public void onEnable() {
@@ -89,6 +92,7 @@ public class OllamaPlugin extends JavaPlugin {
             logManager = new PlayerLogManager(this);
             chatManager = new ChatSessionManager(this);
             promptManager = new SystemPromptManager(this);
+            pendingCommands = new PendingCommands(60_000L);
             
             getLogger().info("All components initialized successfully");
         } catch (Exception e) {
@@ -118,9 +122,14 @@ public class OllamaPlugin extends JavaPlugin {
      */
     private void logStartupInfo() {
         getLogger().info("=== Ollama Plugin Configuration ===");
-        getLogger().info("API Endpoint: " + getConfig().getString("api.endpoint", "http://localhost:11434"));
+        getLogger().info("API Endpoint: "
+                + EndpointRedactor.redact(getConfig().getString("api.endpoint", "http://localhost:11434")));
         getLogger().info("Default Model: " + getConfig().getString("api.model", "llama3.2"));
-        getLogger().info("Command Execution: " + (getConfig().getBoolean("commands.enable_execution", false) ? "Enabled" : "Disabled"));
+        getLogger().info("Command Execution: " + (getConfig().getBoolean("commands.enable_execution", false) ? "Enabled (always confirmed)" : "Disabled"));
+        if (!getConfig().getBoolean("commands.require_confirmation", true)) {
+            getLogger().warning("commands.require_confirmation=false is ignored: generated commands always "
+                    + "need /ollama confirm before they run.");
+        }
         getLogger().info("Debug Mode: " + (getConfig().getBoolean("debug.enabled", false) ? "Enabled" : "Disabled"));
         getLogger().info("===================================");
         
@@ -197,6 +206,15 @@ public class OllamaPlugin extends JavaPlugin {
      */
     public CompanionManager getCompanionManager() {
         return companionManager;
+    }
+
+    /**
+     * Get the generated commands awaiting /ollama confirm
+     *
+     * @return The pending command store, or null when the Ollama integration is disabled
+     */
+    public PendingCommands getPendingCommands() {
+        return pendingCommands;
     }
     
     /**

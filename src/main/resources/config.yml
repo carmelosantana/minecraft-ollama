@@ -26,7 +26,8 @@ api:
 
 # Chat Settings
 chat:
-  # Maximum number of messages to keep in chat history
+  # Maximum number of messages to keep in chat history (older messages are dropped as new ones
+  # arrive, so a session's requests stay bounded). Applied to open sessions on /ollama reload.
   max_history: 10
   
   # Session timeout in minutes
@@ -57,10 +58,14 @@ commands:
   # Whether to allow command execution via /ollama run
   enable_execution: false
   
-  # Commands that are allowed to be executed (empty means all)
+  # Commands that may be offered for execution. Empty means any command not blocked below.
+  # Names are matched without a leading slash or namespace, so "minecraft:give" counts as "give".
+  # Example: allowed_commands: ["give", "time", "weather", "tp"]
   allowed_commands: []
   
-  # Commands that are explicitly blocked
+  # Commands that are explicitly blocked. A built-in list is always blocked as well, whatever this
+  # says: op, deop, stop, restart, reload, rl, execute, sudo, whitelist, pardon, pardon-ip, ban-ip,
+  # save-off, lp, luckperms, pex, permissions, plugman, ollama, llama.
   blocked_commands:
     - "stop"
     - "restart"
@@ -69,7 +74,8 @@ commands:
     - "ban"
     - "kick"
   
-  # Whether to require confirmation for dangerous commands
+  # Generated commands always wait for /ollama confirm (or the clickable [Run it]) from the same
+  # player, and expire after 60 seconds. Since 0.4.1 setting this to false no longer skips that.
   require_confirmation: true
 
 # Performance Settings
@@ -85,8 +91,13 @@ performance:
   # Changing this takes effect on server restart, not on /ollama reload.
   max_concurrent_requests: 1
 
-  # Rate limiting: requests per minute per player
+  # Rate limiting: Ollama requests per minute per player (/ollama say|code|run|chat and companion
+  # conversation). A player may burst up to this many, then refills at this rate. 0 disables it.
   rate_limit: 10
+
+  # How many requests may wait for a worker thread. Beyond this, new requests are refused with a
+  # "busy" message instead of queueing without limit. Takes effect on restart.
+  max_queued_requests: 16
   
   # Whether to cache responses
   cache_responses: true
@@ -94,9 +105,18 @@ performance:
   # Cache TTL in minutes
   cache_ttl: 60
 
+# Input/output size limits
+limits:
+  # Longest prompt a player may send (/ollama say|code|run|chat, /llama ask). Longer is refused.
+  max_prompt_chars: 1000
+
+  # Model replies longer than this are cut off before they are shown or kept in chat history.
+  max_response_chars: 4000
+
 # Debug Settings
 debug:
-  # Whether debug mode is enabled
+  # Whether debug mode is enabled. Debug logs record request metadata (model, sizes, timings),
+  # never prompt or reply text.
   enabled: false
   
   # Whether to log all API requests/responses

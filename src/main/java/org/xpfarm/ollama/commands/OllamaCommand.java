@@ -1,9 +1,11 @@
 package org.xpfarm.ollama.commands;
 
 import org.xpfarm.ollama.OllamaPlugin;
+import org.xpfarm.ollama.api.EndpointRedactor;
 import org.xpfarm.ollama.api.models.ChatMessage;
 import org.xpfarm.ollama.chat.ChatSession;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -14,6 +16,7 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -25,8 +28,11 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
     
     private final OllamaPlugin plugin;
     private final List<String> subcommands = Arrays.asList(
-        "help", "version", "say", "code", "run", "chat", "status", "reload", "test", "debug", "prompt"
+        "help", "version", "say", "code", "run", "confirm", "cancel", "chat", "status", "reload", "test",
+        "debug", "prompt"
     );
+
+    private static final List<String> CHAT_END_WORDS = List.of("exit", "end", "quit");
     
     public OllamaCommand(OllamaPlugin plugin) {
         this.plugin = plugin;
@@ -56,6 +62,12 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
                 break;
             case "run":
                 handleRun(sender, args);
+                break;
+            case "confirm":
+                handleConfirm(sender);
+                break;
+            case "cancel":
+                handleCancel(sender);
                 break;
             case "chat":
                 handleChat(sender, args);
@@ -97,6 +109,10 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
                     .collect(Collectors.toList());
         }
         
+        if (args.length == 2 && args[0].equalsIgnoreCase("chat")) {
+            return "exit".startsWith(args[1].toLowerCase()) ? List.of("exit") : new ArrayList<>();
+        }
+        
         if (args.length == 2 && args[0].equalsIgnoreCase("prompt")) {
             return Arrays.stream(plugin.getPromptManager().getAvailablePrompts())
                     .filter(action -> action.toLowerCase().startsWith(args[1].toLowerCase()))
@@ -117,9 +133,9 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/ollama code <prompt>", NamedTextColor.YELLOW)
                 .append(Component.text(" - Generate code", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/ollama run <prompt>", NamedTextColor.YELLOW)
-                .append(Component.text(" - Generate and execute command", NamedTextColor.GRAY)));
-        sender.sendMessage(Component.text("/ollama chat", NamedTextColor.YELLOW)
-                .append(Component.text(" - Start interactive chat", NamedTextColor.GRAY)));
+                .append(Component.text(" - Generate a command, then /ollama confirm to run it", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/ollama chat <message>", NamedTextColor.YELLOW)
+                .append(Component.text(" - Chat with memory (/ollama chat exit to end)", NamedTextColor.GRAY)));
         
         if (sender.hasPermission("ollama.admin")) {
             sender.sendMessage(Component.text("Admin Commands:", NamedTextColor.AQUA));
@@ -142,7 +158,34 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("Model: ", NamedTextColor.AQUA)
                 .append(Component.text(plugin.getOllamaAPI().getDefaultModel(), NamedTextColor.WHITE)));
         sender.sendMessage(Component.text("Endpoint: ", NamedTextColor.AQUA)
-                .append(Component.text(plugin.getOllamaAPI().getEndpoint(), NamedTextColor.WHITE)));
+                .append(Component.text(EndpointRedactor.redact(plugin.getOllamaAPI().getEndpoint()), NamedTextColor.WHITE)));
+    }
+
+    /** Rejects (with a message) a prompt longer than limits.max_prompt_chars. */
+    private boolean promptTooLong(CommandSender sender, String prompt) {
+        int max = plugin.getConfig().getInt("limits.max_prompt_chars", 1000);
+        if (max > 0 && prompt.length() > max) {
+            sender.sendMessage(Component.text("Prompt too long (" + prompt.length() + " characters, max "
+                    + max + ").", NamedTextColor.RED));
+            return true;
+        }
+        return false;
+    }
+
+    /** Caps model output at limits.max_response_chars before it is shown or stored. */
+    private String capResponse(String text) {
+        return truncate(text, plugin.getConfig().getInt("limits.max_response_chars", 4000));
+    }
+
+    static String truncate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return max > 0 && text.length() > max ? text.substring(0, max) + "…" : text;
+    }
+
+    static UUID senderKey(CommandSender sender) {
+        return sender instanceof Player p ? p.getUniqueId() : PendingCommands.CONSOLE;
     }
     
     private void handleSay(CommandSender sender, String[] args) {
@@ -157,6 +200,9 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         }
         
         String prompt = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        if (promptTooLong(sender, prompt)) {
+            return;
+        }
         Player player = sender instanceof Player ? (Player) sender : null;
         
         sender.sendMessage(Component.text("Generating response...", NamedTextColor.YELLOW));
@@ -166,7 +212,7 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Error: " + response.getError(), NamedTextColor.RED));
             } else {
                 sender.sendMessage(Component.text("Response:", NamedTextColor.AQUA));
-                sender.sendMessage(Component.text(response.getResponse(), NamedTextColor.WHITE));
+                sender.sendMessage(Component.text(capResponse(response.getResponse()), NamedTextColor.WHITE));
                 
                 if (plugin.isDebugEnabled()) {
                     sender.sendMessage(Component.text("(Generated in " + 
@@ -189,6 +235,9 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         }
         
         String prompt = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        if (promptTooLong(sender, prompt)) {
+            return;
+        }
         Player player = sender instanceof Player ? (Player) sender : null;
         
         sender.sendMessage(Component.text("Generating code...", NamedTextColor.YELLOW));
@@ -198,7 +247,7 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Error: " + response.getError(), NamedTextColor.RED));
             } else {
                 sender.sendMessage(Component.text("Generated Code:", NamedTextColor.AQUA));
-                sender.sendMessage(Component.text(response.getResponse(), NamedTextColor.WHITE));
+                sender.sendMessage(Component.text(capResponse(response.getResponse()), NamedTextColor.WHITE));
             }
         });
     }
@@ -209,7 +258,7 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
             return;
         }
         
-        if (!plugin.getConfig().getBoolean("commands.enable_execution", true)) {
+        if (!plugin.getConfig().getBoolean("commands.enable_execution", false)) {
             sender.sendMessage(Component.text("Command execution is disabled.", NamedTextColor.RED));
             return;
         }
@@ -220,33 +269,82 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         }
         
         String prompt = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        if (promptTooLong(sender, prompt)) {
+            return;
+        }
         Player player = sender instanceof Player ? (Player) sender : null;
+        UUID key = senderKey(sender);
         
         sender.sendMessage(Component.text("Generating command...", NamedTextColor.YELLOW));
         
         plugin.getOllamaAPI().generateWithSystemPrompt("run", prompt, player, response -> {
             if (response.hasError()) {
                 sender.sendMessage(Component.text("Error: " + response.getError(), NamedTextColor.RED));
-            } else {
-                String command = response.getResponse().trim();
-                
-                // Safety check
-                if (isCommandBlocked(command)) {
-                    sender.sendMessage(Component.text("Generated command is blocked for safety: " + command, NamedTextColor.RED));
-                    return;
-                }
-                
-                sender.sendMessage(Component.text("Generated command: ", NamedTextColor.AQUA)
-                        .append(Component.text("/" + command, NamedTextColor.YELLOW)));
-                
-                if (plugin.getConfig().getBoolean("commands.require_confirmation", true)) {
-                    sender.sendMessage(Component.text("Execute this command? Type 'yes' to confirm or 'no' to cancel.", NamedTextColor.YELLOW));
-                    // TODO: Implement confirmation system
-                } else {
-                    executeCommand(sender, command);
-                }
+                return;
             }
+            if (player != null && !player.isOnline()) {
+                return;
+            }
+            CommandPolicy.Decision decision = evaluate(response.getResponse());
+            if (!decision.allowed()) {
+                sender.sendMessage(Component.text("Generated command refused: " + decision.reason(),
+                        NamedTextColor.RED));
+                return;
+            }
+            // Never auto-execute: the exact text shown here is what /ollama confirm will run.
+            plugin.getPendingCommands().offer(key, decision.command(), System.currentTimeMillis());
+            sender.sendMessage(Component.text("Generated command: ", NamedTextColor.AQUA)
+                    .append(Component.text("/" + decision.command(), NamedTextColor.YELLOW)));
+            sender.sendMessage(Component.text("[Run it]", NamedTextColor.GREEN)
+                    .clickEvent(ClickEvent.runCommand("/ollama confirm"))
+                    .append(Component.text("  ", NamedTextColor.GRAY))
+                    .append(Component.text("[Cancel]", NamedTextColor.RED)
+                            .clickEvent(ClickEvent.runCommand("/ollama cancel")))
+                    .append(Component.text("  or type /ollama confirm within "
+                            + PENDING_TTL_SECONDS + "s", NamedTextColor.GRAY)));
         });
+    }
+
+    static final long PENDING_TTL_SECONDS = 60;
+
+    private CommandPolicy.Decision evaluate(String raw) {
+        return CommandPolicy.evaluate(raw,
+                plugin.getConfig().getStringList("commands.allowed_commands"),
+                plugin.getConfig().getStringList("commands.blocked_commands"));
+    }
+
+    private void handleConfirm(CommandSender sender) {
+        if (!sender.hasPermission("ollama.run")) {
+            sender.sendMessage(Component.text("You don't have permission to use this command.", NamedTextColor.RED));
+            return;
+        }
+        PendingCommands.Pending pending = plugin.getPendingCommands().take(senderKey(sender),
+                System.currentTimeMillis());
+        if (pending == null) {
+            sender.sendMessage(Component.text("Nothing to confirm (or it expired). Use /ollama run first.",
+                    NamedTextColor.YELLOW));
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("commands.enable_execution", false)) {
+            sender.sendMessage(Component.text("Command execution is disabled.", NamedTextColor.RED));
+            return;
+        }
+        // Re-check against the current config: it may have been reloaded since the command was offered.
+        CommandPolicy.Decision decision = evaluate(pending.command());
+        if (!decision.allowed()) {
+            sender.sendMessage(Component.text("Command refused: " + decision.reason(), NamedTextColor.RED));
+            return;
+        }
+        plugin.getServer().dispatchCommand(sender, decision.command());
+        sender.sendMessage(Component.text("Command executed: /" + decision.command(), NamedTextColor.GREEN));
+    }
+
+    private void handleCancel(CommandSender sender) {
+        if (plugin.getPendingCommands().cancel(senderKey(sender))) {
+            sender.sendMessage(Component.text("Pending command cancelled.", NamedTextColor.GRAY));
+        } else {
+            sender.sendMessage(Component.text("Nothing to cancel.", NamedTextColor.GRAY));
+        }
     }
     
     private void handleChat(CommandSender sender, String[] args) {
@@ -266,11 +364,17 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
             // Start or continue chat session
             plugin.getChatManager().getOrCreateSession(player);
             sender.sendMessage(Component.text("=== Chat Session Started ===", NamedTextColor.GOLD));
-            sender.sendMessage(Component.text("Type your message in chat or use /ollama chat <message>", NamedTextColor.GRAY));
-            sender.sendMessage(Component.text("Type 'exit' to end the session", NamedTextColor.GRAY));
+            sender.sendMessage(Component.text("Talk with /ollama chat <message>; the session remembers recent messages.", NamedTextColor.GRAY));
+            sender.sendMessage(Component.text("Use /ollama chat exit to end the session.", NamedTextColor.GRAY));
+        } else if (args.length == 2 && CHAT_END_WORDS.contains(args[1].toLowerCase())) {
+            plugin.getChatManager().endSession(player);
+            sender.sendMessage(Component.text("Chat session ended.", NamedTextColor.GRAY));
         } else {
             // Send message to chat
             String message = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+            if (promptTooLong(sender, message)) {
+                return;
+            }
             ChatSession session = plugin.getChatManager().getOrCreateSession(player);
             
             session.addMessage(ChatMessage.user(message));
@@ -281,7 +385,7 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
                 if (response.hasError()) {
                     sender.sendMessage(Component.text("Error: " + response.getError(), NamedTextColor.RED));
                 } else {
-                    String content = response.getContent();
+                    String content = capResponse(response.getContent());
                     session.addMessage(ChatMessage.assistant(content));
                     sender.sendMessage(Component.text("Assistant: " + content, NamedTextColor.WHITE));
                 }
@@ -301,7 +405,7 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("Model: ", NamedTextColor.AQUA)
                 .append(Component.text(plugin.getOllamaAPI().getDefaultModel(), NamedTextColor.WHITE)));
         sender.sendMessage(Component.text("Endpoint: ", NamedTextColor.AQUA)
-                .append(Component.text(plugin.getOllamaAPI().getEndpoint(), NamedTextColor.WHITE)));
+                .append(Component.text(EndpointRedactor.redact(plugin.getOllamaAPI().getEndpoint()), NamedTextColor.WHITE)));
         sender.sendMessage(Component.text("Debug Mode: ", NamedTextColor.AQUA)
                 .append(Component.text(plugin.isDebugEnabled() ? "Enabled" : "Disabled", 
                         plugin.isDebugEnabled() ? NamedTextColor.GREEN : NamedTextColor.RED)));
@@ -419,16 +523,5 @@ public class OllamaCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("• <PLAYER_NAME> - Name of the requesting player", NamedTextColor.YELLOW));
         sender.sendMessage(Component.text("• <ONLINE>/<MAX_PLAYERS> - Current/max players", NamedTextColor.YELLOW));
         sender.sendMessage(Component.text("• <PLAYER_ACTIONS_OR_STATE> - Player's recent actions", NamedTextColor.YELLOW));
-    }
-    
-    private boolean isCommandBlocked(String command) {
-        List<String> blockedCommands = plugin.getConfig().getStringList("commands.blocked_commands");
-        String commandName = command.split(" ")[0].toLowerCase();
-        return blockedCommands.contains(commandName);
-    }
-    
-    private void executeCommand(CommandSender sender, String command) {
-        plugin.getServer().dispatchCommand(sender, command);
-        sender.sendMessage(Component.text("Command executed: /" + command, NamedTextColor.GREEN));
     }
 }

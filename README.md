@@ -16,14 +16,17 @@ Project home: <https://xpfarm.org>
 ### 🎮 Player Commands
 - `/ollama say <prompt>` - Generate text using Ollama
 - `/ollama code <prompt>` - Generate code with syntax highlighting
-- `/ollama run <prompt>` - Generate and execute Minecraft commands
-- `/ollama chat` - Start an interactive chat session
+- `/ollama run <prompt>` - Generate a Minecraft command; nothing runs until you confirm it
+- `/ollama confirm` / `/ollama cancel` - Run or discard the generated command (expires after 60 s)
+- `/ollama chat <message>` - Chat with a session that remembers recent messages
+- `/ollama chat exit` - End the chat session
 - `/ollama version` - Show plugin version and model info
 
 ### 🦙 Llama Companion
 - `/llama recipe` - Show the crafting recipe (useful on Bedrock, where custom recipes are absent from the recipe book)
 - `/llama ask <message>` - Talk to your companion in chat
-- `/llama dismiss` - Send your companion back to its charm
+- `/llama dismiss` - Send your companion back to its charm (stand near it; it must be loaded)
+- `/llama dismiss abandon` - Release a companion you can't reach; no charm is returned
 - `/llama give [player]` - Give a summon charm (op only)
 
 ### 🔧 Admin Commands
@@ -121,12 +124,13 @@ api:
 
 # Chat Settings
 chat:
-  max_history: 10
+  max_history: 10        # messages kept per session; older ones are dropped
   session_timeout: 30
 
 # Command Execution
 commands:
   enable_execution: false
+  allowed_commands: []   # empty = anything not blocked; names match without "/" or "minecraft:"
   blocked_commands:
     - "stop"
     - "op"
@@ -135,7 +139,13 @@ commands:
 # Performance
 performance:
   max_concurrent_requests: 1
-  rate_limit: 10
+  rate_limit: 10         # requests per minute per player; 0 disables
+  max_queued_requests: 16
+
+# Size limits
+limits:
+  max_prompt_chars: 1000
+  max_response_chars: 4000
 
 # Debug
 debug:
@@ -151,6 +161,24 @@ converts "refused immediately" into "stalled until `api.timeout` fires". Request
 get an immediate message instead of a hang. Changing this value takes effect on server restart, not
 on `/ollama reload`.
 
+### Command execution safety
+
+`/ollama run` never executes model output directly. The generated command is checked, shown to you,
+and held until **you** run `/ollama confirm` (or click **[Run it]**) within 60 seconds; it then runs
+as you, with your permissions. The check strips a leading `/` and any namespace (`minecraft:op` is
+treated as `op`), refuses multi-line output, applies `commands.allowed_commands` when it is not
+empty, and refuses `commands.blocked_commands` plus a built-in list that is always blocked (`op`,
+`deop`, `stop`, `restart`, `reload`, `execute`, `sudo`, `whitelist`, permission plugins, and the
+plugin's own commands). `commands.require_confirmation: false` is ignored since 0.4.1.
+
+### Rate limits and logging
+
+Each player gets `performance.rate_limit` Ollama requests per minute (burst up to the limit). When
+`performance.max_queued_requests` requests are already waiting, new ones are refused with a "busy"
+message. The startup log and `/ollama status` show the endpoint with any credentials and query
+values replaced by `***`, and debug logs record only request metadata (model, sizes, timings),
+never prompt or reply text.
+
 ## Usage Examples
 
 ### Player Commands
@@ -159,7 +187,8 @@ on `/ollama reload`.
 /ollama say Write a creative story about a dragon
 /ollama code Create a function to calculate fibonacci numbers
 /ollama run Give me a diamond sword
-/ollama chat
+/ollama chat What should I build next?
+/ollama chat exit
 ```
 
 ### Developer API

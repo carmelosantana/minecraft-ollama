@@ -17,8 +17,11 @@ import org.bukkit.entity.Player;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -36,7 +39,16 @@ public class OllamaAPI {
 
     private final OllamaPlugin plugin;
     private final Gson gson;
-    private final ExecutorService executorService;
+    /** Shown when a player exceeds performance.rate_limit. */
+    public static final String RATE_LIMITED_MESSAGE =
+            "You're sending requests too quickly. Wait a moment and try again.";
+
+    /** Shown when the bounded request queue is full. */
+    public static final String OVERLOADED_MESSAGE =
+            "Ollama is busy right now. Try again in a moment.";
+
+    private final ThreadPoolExecutor executorService;
+    private final RateLimiter rateLimiter;
     private final OllamaHttp http;
     private final ModelCapabilities capabilities;
 
@@ -61,7 +73,13 @@ public class OllamaAPI {
 
         // Headroom above the gate so an ungated metadata probe or a refused request still gets a
         // thread promptly instead of queueing behind in-flight generations.
-        this.executorService = Executors.newFixedThreadPool(Math.max(1, permits) + 2);
+        // The queue is bounded so a flood of requests is refused with a message instead of piling
+        // up without limit in memory (performance.max_queued_requests, restart to change).
+        int threads = Math.max(1, permits) + 2;
+        int queued = Math.max(1, plugin.getConfig().getInt("performance.max_queued_requests", 16));
+        this.executorService = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(queued), new ThreadPoolExecutor.AbortPolicy());
+        this.rateLimiter = new RateLimiter(plugin.getConfig().getInt("performance.rate_limit", 10));
 
         this.http = new OllamaHttp(permits, plugin.getLogger());
         this.capabilities = new ModelCapabilities(this.http, plugin.getLogger());
@@ -77,6 +95,51 @@ public class OllamaAPI {
         this.defaultTemperature = plugin.getConfig().getDouble("api.temperature", 0.7);
         // Both values were read and then never used before 0.3.0. This line is what makes them real.
         this.http.configure(this.endpoint, this.timeout, this.maxRetries);
+        this.rateLimiter.setPerMinute(plugin.getConfig().getInt("performance.rate_limit", 10));
+    }
+
+    /** Drops per-player state (the rate-limit bucket) when a player leaves. */
+    public void forgetPlayer(UUID player) {
+        rateLimiter.forget(player);
+    }
+
+    /**
+     * Admission control, checked on the caller thread before anything is submitted: the player's
+     * token bucket. Returns false (and delivers {@code rejected} on the next tick) if refused.
+     */
+    private <T> boolean admit(Player player, Consumer<T> callback, T rejected) {
+        if (player != null && !rateLimiter.tryAcquire(player.getUniqueId(), System.nanoTime())) {
+            plugin.debugLog("Rate limit hit for " + player.getName());
+            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(rejected));
+            return false;
+        }
+        return true;
+    }
+
+    /** Submits to the bounded executor; on overflow delivers {@code overloaded} instead. */
+    private <T> void submit(Runnable work, Consumer<T> callback, T overloaded) {
+        try {
+            CompletableFuture.runAsync(work, executorService);
+        } catch (RejectedExecutionException e) {
+            plugin.debugLog("Request queue full; refusing request");
+            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(overloaded));
+        }
+    }
+
+    private static GenerateResponse generateError(String message) {
+        GenerateResponse response = new GenerateResponse();
+        response.setError(message);
+        return response;
+    }
+
+    private static ChatResponse chatError(String message) {
+        ChatResponse response = new ChatResponse();
+        response.setError(message);
+        return response;
+    }
+
+    private static int len(String s) {
+        return s == null ? 0 : s.length();
     }
 
     public void reloadConfig() {
@@ -92,7 +155,7 @@ public class OllamaAPI {
      * @param callback Callback with success status and message
      */
     public void testConnection(BiConsumer<Boolean, String> callback) {
-        CompletableFuture.runAsync(() -> {
+        submit(() -> {
             String message;
             boolean ok;
             try {
@@ -109,7 +172,7 @@ public class OllamaAPI {
             final boolean success = ok;
             final String result = message;
             Bukkit.getScheduler().runTask(plugin, () -> callback.accept(success, result));
-        }, executorService);
+        }, ignored -> callback.accept(false, OVERLOADED_MESSAGE), Boolean.FALSE);
     }
     
     /**
@@ -148,6 +211,9 @@ public class OllamaAPI {
      */
     public void generateWithRequest(GenerateRequest request, Player player,
             Consumer<GenerateResponse> callback) {
+        if (!admit(player, callback, generateError(RATE_LIMITED_MESSAGE))) {
+            return;
+        }
         OllamaRequestEvent requestEvent = new OllamaRequestEvent(player, request);
         Bukkit.getPluginManager().callEvent(requestEvent);
         if (requestEvent.isCancelled()) {
@@ -159,7 +225,7 @@ public class OllamaAPI {
             request.setModel(defaultModel);
         }
 
-        CompletableFuture.runAsync(() -> {
+        submit(() -> {
             // Think-gating runs here, on the executor thread, not the caller (main/server) thread:
             // on a capability-cache miss it makes a synchronous /api/show call that can block for up
             // to api.timeout. Doing it before dispatch would freeze the server thread -- the exact
@@ -168,9 +234,13 @@ public class OllamaAPI {
             GenerateResponse result;
             try {
                 String json = gson.toJson(request);
-                plugin.debugLog("Sending generate request: " + json);
+                // Metadata only: prompts and replies are player content and stay out of the log.
+                plugin.debugLog("Sending generate request: model=" + request.getModel()
+                        + ", prompt=" + len(request.getPrompt()) + " chars");
+                long started = System.nanoTime();
                 String body = http.postGated("/api/generate", json);
-                plugin.debugLog("Received response: " + body);
+                plugin.debugLog("Received generate response: " + len(body) + " chars in "
+                        + (System.nanoTime() - started) / 1_000_000L + " ms");
                 result = gson.fromJson(body, GenerateResponse.class);
             } catch (OllamaHttpException e) {
                 logFailure("generate", e);
@@ -186,7 +256,7 @@ public class OllamaAPI {
                 Bukkit.getPluginManager().callEvent(new OllamaResponseEvent(player, delivered));
                 callback.accept(delivered);
             });
-        }, executorService);
+        }, callback, generateError(OVERLOADED_MESSAGE));
     }
     
     /**
@@ -224,6 +294,9 @@ public class OllamaAPI {
      * @param callback Callback with the chat response
      */
     public void chatWithRequest(ChatRequest request, Player player, Consumer<ChatResponse> callback) {
+        if (!admit(player, callback, chatError(RATE_LIMITED_MESSAGE))) {
+            return;
+        }
         OllamaRequestEvent requestEvent = new OllamaRequestEvent(player, request);
         Bukkit.getPluginManager().callEvent(requestEvent);
         if (requestEvent.isCancelled()) {
@@ -235,7 +308,7 @@ public class OllamaAPI {
             request.setModel(defaultModel);
         }
 
-        CompletableFuture.runAsync(() -> {
+        submit(() -> {
             // Think-gating runs here, on the executor thread, not the caller (main/server) thread:
             // on a capability-cache miss it makes a synchronous /api/show call that can block for up
             // to api.timeout. Doing it before dispatch would freeze the server thread -- the exact
@@ -244,9 +317,13 @@ public class OllamaAPI {
             ChatResponse result;
             try {
                 String json = gson.toJson(request);
-                plugin.debugLog("Sending chat request: " + json);
+                int messages = request.getMessages() == null ? 0 : request.getMessages().size();
+                plugin.debugLog("Sending chat request: model=" + request.getModel()
+                        + ", messages=" + messages + ", payload=" + json.length() + " chars");
+                long started = System.nanoTime();
                 String body = http.postGated("/api/chat", json);
-                plugin.debugLog("Received chat response: " + body);
+                plugin.debugLog("Received chat response: " + len(body) + " chars in "
+                        + (System.nanoTime() - started) / 1_000_000L + " ms");
                 result = gson.fromJson(body, ChatResponse.class);
             } catch (OllamaHttpException e) {
                 logFailure("chat", e);
@@ -262,7 +339,7 @@ public class OllamaAPI {
                 Bukkit.getPluginManager().callEvent(new OllamaResponseEvent(player, delivered));
                 callback.accept(delivered);
             });
-        }, executorService);
+        }, callback, chatError(OVERLOADED_MESSAGE));
     }
     
     /**
@@ -372,7 +449,7 @@ public class OllamaAPI {
      * unreachable endpoint here is a logged line and nothing more.
      */
     public void preload() {
-        CompletableFuture.runAsync(() -> {
+        submit(() -> {
             capabilities.supportsThinking(defaultModel);
             GenerateRequest request = new GenerateRequest();
             request.setModel(defaultModel);
@@ -387,7 +464,7 @@ public class OllamaAPI {
             } catch (RuntimeException e) {
                 plugin.getLogger().log(Level.FINE, "Preload failed", e);
             }
-        }, executorService);
+        }, ignored -> plugin.getLogger().info("Skipped model preload: request queue full"), null);
     }
 
     /**

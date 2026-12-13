@@ -38,7 +38,15 @@ public class OllamaEventListener implements Listener {
     
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
-        plugin.getLogManager().logEvent(event.getPlayer(), "player_quit", "Player left");
+        // Drop everything held per player; nothing here is useful once they have left.
+        java.util.UUID id = event.getPlayer().getUniqueId();
+        plugin.getLogManager().forget(id);
+        if (plugin.getPendingCommands() != null) {
+            plugin.getPendingCommands().forget(id);
+        }
+        if (plugin.getOllamaAPI() != null) {
+            plugin.getOllamaAPI().forgetPlayer(id);
+        }
     }
     
     @EventHandler

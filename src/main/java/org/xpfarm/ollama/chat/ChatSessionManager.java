@@ -34,6 +34,7 @@ public class ChatSessionManager {
     
     public void reloadConfig() {
         loadConfig();
+        sessions.values().forEach(session -> session.setMaxHistory(maxHistory));
         plugin.debugLog("Chat session manager configuration reloaded");
     }
     
@@ -48,7 +49,7 @@ public class ChatSessionManager {
         ChatSession session = sessions.get(playerId);
         
         if (session == null || !session.isActive() || session.isExpired(sessionTimeout)) {
-            session = new ChatSession(playerId.toString());
+            session = new ChatSession(playerId.toString(), maxHistory);
             sessions.put(playerId, session);
             plugin.debugLog("Created new chat session for " + player.getName());
         }
@@ -126,6 +127,9 @@ public class ChatSessionManager {
      * Clean up expired sessions
      */
     private void cleanupExpiredSessions() {
+        if (sessions.isEmpty()) {
+            return; // nothing to do on an idle server
+        }
         int removed = 0;
         var iterator = sessions.entrySet().iterator();
         

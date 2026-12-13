@@ -14,12 +14,14 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PlayerLogManager {
     
     private final OllamaPlugin plugin;
-    private final Map<UUID, List<LogEntry>> playerLogs;
+    // Per-player deques are guarded by their own monitor: logEvent runs on async chat threads while
+    // prompt building iterates on the main thread, so every read takes a copy under the lock.
+    private final Map<UUID, Deque<LogEntry>> playerLogs;
     private final DateTimeFormatter timeFormatter;
     
-    private int maxLogEntries;
-    private Set<String> loggedEventTypes;
-    private boolean includeTimestamps;
+    private volatile int maxLogEntries;
+    private volatile Set<String> loggedEventTypes;
+    private volatile boolean includeTimestamps;
     
     public PlayerLogManager(OllamaPlugin plugin) {
         this.plugin = plugin;
@@ -31,7 +33,7 @@ public class PlayerLogManager {
     
     private void loadConfig() {
         this.maxLogEntries = plugin.getConfig().getInt("logging.max_log_entries", 10);
-        this.loggedEventTypes = new HashSet<>(plugin.getConfig().getStringList("logging.log_types"));
+        this.loggedEventTypes = Set.copyOf(plugin.getConfig().getStringList("logging.log_types"));
         this.includeTimestamps = plugin.getConfig().getBoolean("logging.include_timestamps", true);
     }
     
@@ -53,17 +55,21 @@ public class PlayerLogManager {
         }
         
         UUID playerId = player.getUniqueId();
-        List<LogEntry> logs = playerLogs.computeIfAbsent(playerId, k -> new ArrayList<>());
+        Deque<LogEntry> logs = playerLogs.computeIfAbsent(playerId, k -> new ArrayDeque<>());
         
         LogEntry entry = new LogEntry(eventType, message, LocalDateTime.now());
-        logs.add(entry);
-        
-        // Keep only the most recent entries
-        if (logs.size() > maxLogEntries) {
-            logs.remove(0);
+        int max = Math.max(1, maxLogEntries);
+        synchronized (logs) {
+            logs.addLast(entry);
+            // Keep only the most recent entries
+            while (logs.size() > max) {
+                logs.removeFirst();
+            }
         }
         
-        plugin.debugLog("Logged event for " + player.getName() + ": " + eventType + " - " + message);
+        // Metadata only: the message may be private chat.
+        plugin.debugLog("Logged event for " + player.getName() + ": " + eventType + " ("
+                + (message == null ? 0 : message.length()) + " chars)");
     }
     
     /**
@@ -73,8 +79,8 @@ public class PlayerLogManager {
      * @return Formatted context string
      */
     public String getPlayerContext(Player player) {
-        List<LogEntry> logs = playerLogs.get(player.getUniqueId());
-        if (logs == null || logs.isEmpty()) {
+        List<LogEntry> logs = snapshot(player.getUniqueId());
+        if (logs.isEmpty()) {
             return "";
         }
         
@@ -98,7 +104,23 @@ public class PlayerLogManager {
      * @return List of log entries
      */
     public List<LogEntry> getPlayerLogs(Player player) {
-        return playerLogs.getOrDefault(player.getUniqueId(), new ArrayList<>());
+        return snapshot(player.getUniqueId());
+    }
+
+    /** A copy of the player's entries, taken under the deque's lock. */
+    public List<LogEntry> snapshot(UUID playerId) {
+        Deque<LogEntry> logs = playerLogs.get(playerId);
+        if (logs == null) {
+            return List.of();
+        }
+        synchronized (logs) {
+            return new ArrayList<>(logs);
+        }
+    }
+
+    /** Drops a departed player's entries. */
+    public void forget(UUID playerId) {
+        playerLogs.remove(playerId);
     }
     
     /**
@@ -134,7 +156,13 @@ public class PlayerLogManager {
      * @return Total log entries
      */
     public int getTotalLogEntries() {
-        return playerLogs.values().stream().mapToInt(List::size).sum();
+        int total = 0;
+        for (Deque<LogEntry> logs : playerLogs.values()) {
+            synchronized (logs) {
+                total += logs.size();
+            }
+        }
+        return total;
     }
     
     /**
