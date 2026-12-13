@@ -70,8 +70,8 @@ final class PluginDescriptorTest {
         assertEquals("org.xpfarm.ollama.OllamaPlugin", parsed.get("main"));
         assertInstanceOf(String.class, parsed.get("api-version"),
                 "api-version must be quoted; unquoted it parses as a double and 1.20 becomes 1.2");
-        assertEquals("26.1", parsed.get("api-version"),
-                "paper-api 26.1.2 is Minecraft Java 26.1; a lower value opts the JAR into "
+        assertEquals("26.3", parsed.get("api-version"),
+                "paper-api 26.3 is Minecraft Java 26.3; a lower value opts the JAR into "
                         + "Paper's Commodore bytecode rewrites");
         assertNotNull(parsed.get("description"), "description is required");
 

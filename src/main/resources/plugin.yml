@@ -1,7 +1,7 @@
 name: Ollama
 main: org.xpfarm.ollama.OllamaPlugin
 version: '${project.version}'
-api-version: '26.1'
+api-version: '26.3'
 author: Carmelo Santana
 description: Minecraft Paper plugin that provides an API wrapper for Ollama integration
 website: https://xpfarm.org
